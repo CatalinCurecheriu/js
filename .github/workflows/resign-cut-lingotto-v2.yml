@@ -1,0 +1,90 @@
+name: Build Cut Lingotto APK V2
+
+on:
+  push:
+    branches:
+      - chatgpt-cut-lingotto-apk-v2
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  resign:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build tools
+        run: |
+          sdkmanager "build-tools;35.0.0"
+
+      - name: Download previous verified APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Cut_Lingotto_APK
+          path: input-apk
+          github-token: ${{ github.token }}
+          repository: CatalinCurecheriu/js
+          run-id: 31379211798
+
+      - name: Inspect input
+        run: |
+          ls -lah input-apk
+          file input-apk/Cut_Lingotto.apk
+
+      - name: Create compatibility signing key
+        run: |
+          keytool -genkeypair -v \
+            -keystore cut-lingotto-v2.keystore \
+            -storepass CutLingotto2026 \
+            -keypass CutLingotto2026 \
+            -alias cutlingotto \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Cut Lingotto, OU=Personal App, O=Cut Lingotto, L=Torino, ST=Piemonte, C=IT"
+
+      - name: Re-sign APK with v1 v2 v3
+        run: |
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" sign \
+            --ks cut-lingotto-v2.keystore \
+            --ks-key-alias cutlingotto \
+            --ks-pass pass:CutLingotto2026 \
+            --key-pass pass:CutLingotto2026 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --v4-signing-enabled false \
+            --out Cut_Lingotto_V2.apk \
+            input-apk/Cut_Lingotto.apk
+
+      - name: Verify final APK signature
+        run: |
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" verify --verbose --print-certs Cut_Lingotto_V2.apk
+          echo "--- BADGING ---"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging Cut_Lingotto_V2.apk | head -20
+          echo "--- SHA256 ---"
+          sha256sum Cut_Lingotto_V2.apk
+
+      - name: Upload final APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cut_Lingotto_V2_APK
+          path: Cut_Lingotto_V2.apk
+          if-no-files-found: error
+          retention-days: 1
