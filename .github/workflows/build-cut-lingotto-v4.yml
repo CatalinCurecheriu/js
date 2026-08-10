@@ -1,0 +1,118 @@
+name: Build Cut Lingotto APK V4
+
+on:
+  push:
+    branches:
+      - chatgpt-cut-lingotto-apk-v4
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 36
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Generate Android project
+        run: bash cutlingotto/build_project.sh
+
+      - name: Convert project to Android 16 compatibility build
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('cutlingotto/android/app/build.gradle')
+          s = p.read_text()
+          s = s.replace("compileSdk 35", "compileSdk 36")
+          s = s.replace("applicationId 'it.cutlingotto.app'", "applicationId 'it.cutlingotto.compatapp'")
+          s = s.replace("minSdk 24", "minSdk 21")
+          s = s.replace("targetSdk 35", "targetSdk 36")
+          s = s.replace("versionCode 1", "versionCode 4")
+          s = s.replace("versionName '1.0.0'", "versionName '1.0.4'")
+          p.write_text(s)
+          PY
+          cat cutlingotto/android/app/build.gradle
+
+      - name: Build unsigned release APK
+        working-directory: cutlingotto/android
+        run: gradle --no-daemon clean assembleRelease
+
+      - name: Create compatibility signing key
+        run: |
+          keytool -genkeypair \
+            -keystore cut-lingotto-v4.keystore \
+            -storepass CutLingotto2026Pass \
+            -keypass CutLingotto2026Pass \
+            -alias cutlingotto \
+            -keyalg RSA \
+            -keysize 2048 \
+            -sigalg SHA256withRSA \
+            -validity 10000 \
+            -dname "CN=Cut Lingotto, OU=Personal, O=Cut Lingotto, L=Torino, ST=TO, C=IT"
+
+      - name: Zipalign and sign with v1 v2 v3
+        run: |
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          UNSIGNED="cutlingotto/android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" Cut_Lingotto_V4_aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks cut-lingotto-v4.keystore \
+            --ks-key-alias cutlingotto \
+            --ks-pass pass:CutLingotto2026Pass \
+            --key-pass pass:CutLingotto2026Pass \
+            --min-sdk-version 21 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out Cut_Lingotto_V4.apk \
+            Cut_Lingotto_V4_aligned.apk
+
+      - name: Verify all signatures and Android 16 manifest
+        run: |
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          "$BUILD_TOOLS/zipalign" -c -v 4 Cut_Lingotto_V4.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 21 Cut_Lingotto_V4.apk | tee signature.txt
+          "$BUILD_TOOLS/aapt" dump badging Cut_Lingotto_V4.apk | tee badging.txt
+          grep -q "package: name='it.cutlingotto.compatapp'" badging.txt
+          grep -q "targetSdkVersion:'36'" badging.txt
+          grep -q "sdkVersion:'21'" badging.txt
+          grep -q "Verified using v1 scheme (JAR signing): true" signature.txt
+          grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" signature.txt
+          grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" signature.txt
+          if grep -q "application-debuggable" badging.txt; then
+            echo "ERROR: APK is debuggable"
+            exit 1
+          fi
+          unzip -t Cut_Lingotto_V4.apk
+          sha256sum Cut_Lingotto_V4.apk
+          ls -lh Cut_Lingotto_V4.apk
+
+      - name: Upload final APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cut_Lingotto_V4_APK
+          path: Cut_Lingotto_V4.apk
+          if-no-files-found: error
+          retention-days: 1
